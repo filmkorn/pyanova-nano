@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 - Fix protobuf requirement to `>=7.35.1` to match the stubs generated with protobuf 7.35.1
+- Fix command lock leak when a command is cancelled: `send_command` now holds `_command_lock` via `async with`, so `asyncio.CancelledError` can no longer leave the lock held
 
 ## [0.3.5] - 2026-10-10
 - Bump to protobuf-7
