@@ -11,6 +11,10 @@ This is a rough translation of [dengelke/node-sous-vide](https://github.com/deng
 - Use at your own risk!
 - The Anova Nano supports only one (active) connection. While connected you cannot use the Anova app at the same time and vice versa.
 
+# Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for development environment setup, running tests, and regenerating protobuf stubs.
+
 # Installation
 
 ```shell
