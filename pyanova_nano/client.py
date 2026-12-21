@@ -343,31 +343,27 @@ class PyAnova:
         command_array = create_command_array(command_instruction, value)
         handler = command_config.get("handler")
 
-        await self._command_lock.acquire()
-        self.__future_received = self._loop.create_future()
-        self.__result_received = bytearray()
+        # Hold the lock for the whole request/response exchange. Using the lock as
+        # an async context manager guarantees it is released on every exit path,
+        # including asyncio.CancelledError (a BaseException since Python 3.11).
+        async with self._command_lock:
+            self.__future_received = self._loop.create_future()
+            self.__result_received = bytearray()
 
-        try:
             # Request the data.
             _LOGGER.debug("Sending command array: %s", str(command_array))
             await self._client.write_gatt_char(
                 self.CHARACTERISTICS_WRITE, bytes(command_array), response=False
             )
-        except Exception:
-            self._command_lock.release()
-            raise
 
-        if not handler:
-            self._command_lock.release()
-            return
+            if not handler:
+                return
 
-        try:
             async with asyncio.timeout(self._READ_DATA_TIMEOUT_SEC):
                 await self.__future_received
-        finally:
-            self._command_lock.release()
 
-        result = self.__future_received.result()
+            result = self.__future_received.result()
+
         _LOGGER.debug("Received data: %s", result)
         try:
             message = handler.FromString(bytes(result))

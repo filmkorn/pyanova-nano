@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 
 from pyanova_nano.client import PyAnova
+from pyanova_nano.types import ReadCommands
 
 logging.basicConfig(level=logging.DEBUG)
 
@@ -251,6 +252,38 @@ async def test_start_stop(device: PyAnova):
         # TODO: Find out content of response.
         responses=[b"\x01\x02\x0b\x00"],
     )
+
+
+async def test_cancelled_command_releases_lock(device: PyAnova):
+    """Ensure cancelling a command does not leak the command lock."""
+    # Given a BLE write that never completes.
+    never_completes = asyncio.Event()
+
+    async def hanging_write(*args, **kwargs):
+        await never_completes.wait()
+
+    # When the command is cancelled while the write is in progress.
+    with patch.object(device.client, "write_gatt_char", side_effect=hanging_write):
+        task = asyncio.create_task(device.send_command(ReadCommands.GetSensorValues))
+        # Let the command acquire the lock and block on the write.
+        await asyncio.sleep(0.01)
+        assert device._command_lock.locked()
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    # Then the lock has been released.
+    assert not device._command_lock.locked()
+
+    # And the next command can still be sent (a leaked lock would block here).
+    async with asyncio.timeout(5):
+        sensors = await simulate_device_response(
+            device.get_sensor_values,
+            device.CHARACTERISTICS_READ,
+            _RESPONSE_SENSOR_VALUES_RUNNING,
+        )
+    assert isinstance(sensors.water_temp, float)
 
 
 async def test_poll(device):
