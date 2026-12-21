@@ -315,21 +315,24 @@ class PyAnova:
         """
         _LOGGER.debug("Received raw data array: %s", str(raw_data))
 
-        self.__result_received.extend(raw_data)
+        future = self.__future_received
+        if future is None or future.done():
+            _LOGGER.debug("Ignoring unsolicited data received: %s", str(raw_data))
+            return
 
-        if None in convert_buffer(self.__result_received):
+        self.__result_received.extend(raw_data)
+        converted = convert_buffer(self.__result_received)
+
+        if None in converted:
             _LOGGER.debug(
                 "Buffer not complete yet - waiting for more data: %s",
                 str(self.__result_received),
             )
             return
-        elif not self.__future_received.done():
-            # End of data.
-            _LOGGER.debug("Buffer complete: %s", str(self.__result_received))
-            self.__future_received.set_result(convert_buffer(self.__result_received))
-        else:
-            # Buffer was completed - but we received more data.
-            _LOGGER.debug("Unexpected data received: %s", str(raw_data))
+
+        # End of data.
+        _LOGGER.debug("Buffer complete: %s", str(self.__result_received))
+        future.set_result(converted)
 
     async def send_command(
         self,
@@ -347,22 +350,31 @@ class PyAnova:
         # an async context manager guarantees it is released on every exit path,
         # including asyncio.CancelledError (a BaseException since Python 3.11).
         async with self._command_lock:
-            self.__future_received = self._loop.create_future()
             self.__result_received = bytearray()
+            future = self._loop.create_future()
+            self.__future_received = future
 
-            # Request the data.
-            _LOGGER.debug("Sending command array: %s", str(command_array))
-            await self._client.write_gatt_char(
-                self.CHARACTERISTICS_WRITE, bytes(command_array), response=False
-            )
+            try:
+                # Request the data.
+                _LOGGER.debug("Sending command array: %s", str(command_array))
+                await self._client.write_gatt_char(
+                    self.CHARACTERISTICS_WRITE, bytes(command_array), response=False
+                )
 
-            if not handler:
-                return
+                if not handler:
+                    return
 
-            async with asyncio.timeout(self._READ_DATA_TIMEOUT_SEC):
-                await self.__future_received
-
-            result = self.__future_received.result()
+                async with asyncio.timeout(self._READ_DATA_TIMEOUT_SEC):
+                    result = await future
+            finally:
+                # Discard any pending response so stale data cannot leak into
+                # the next command, whether the write failed, the request timed
+                # out, or it was cancelled.
+                if not future.done():
+                    future.cancel()
+                if self.__future_received is future:
+                    self.__future_received = None
+                self.__result_received = bytearray()
 
         _LOGGER.debug("Received data: %s", result)
         try:
