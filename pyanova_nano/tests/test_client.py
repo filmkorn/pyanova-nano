@@ -286,6 +286,63 @@ async def test_cancelled_command_releases_lock(device: PyAnova):
     assert isinstance(sensors.water_temp, float)
 
 
+async def test_timeout_discards_stale_response(device: PyAnova):
+    """A timed-out command must not leave response state for the next command."""
+    notify = callback_storage[device.CHARACTERISTICS_READ]
+
+    # Given a command that receives partial data and then times out.
+    with patch.object(device, "_READ_DATA_TIMEOUT_SEC", 0.05):
+        task = asyncio.create_task(device.get_sensor_values())
+        await asyncio.sleep(0.01)
+        notify(device.CHARACTERISTICS_READ, _RESPONSE_SENSOR_VALUES_RUNNING[0])
+        with pytest.raises(TimeoutError):
+            await task
+
+    # Then the pending future and partial response buffer have been cleared.
+    assert device._PyAnova__future_received is None
+    assert device._PyAnova__result_received == bytearray()
+
+    # And a late notification for the timed-out command is ignored.
+    notify(device.CHARACTERISTICS_READ, _RESPONSE_SENSOR_VALUES_RUNNING[1])
+    assert device._PyAnova__result_received == bytearray()
+
+    # The next command receives its own complete response.
+    sensors = await simulate_device_response(
+        device.get_sensor_values,
+        device.CHARACTERISTICS_READ,
+        _RESPONSE_SENSOR_VALUES_RUNNING,
+    )
+    assert isinstance(sensors.water_temp, float)
+
+
+async def test_write_failure_discards_stale_response(device: PyAnova):
+    """A failed write must not leave response state for the next command."""
+    notify = callback_storage[device.CHARACTERISTICS_READ]
+
+    # Given a command whose write fails.
+    with patch.object(
+        device.client, "write_gatt_char", side_effect=RuntimeError("write failed")
+    ):
+        with pytest.raises(RuntimeError, match="write failed"):
+            await device.get_sensor_values()
+
+    # Then response state has been cleared.
+    assert device._PyAnova__future_received is None
+    assert device._PyAnova__result_received == bytearray()
+
+    # And late notifications are ignored until a new command is active.
+    notify(device.CHARACTERISTICS_READ, _RESPONSE_SENSOR_VALUES_RUNNING[0])
+    assert device._PyAnova__result_received == bytearray()
+
+    # The next command works normally.
+    sensors = await simulate_device_response(
+        device.get_sensor_values,
+        device.CHARACTERISTICS_READ,
+        _RESPONSE_SENSOR_VALUES_RUNNING,
+    )
+    assert isinstance(sensors.water_temp, float)
+
+
 async def test_poll(device):
     """Test subscription to repeated polling."""
     interval = 0.01
