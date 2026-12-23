@@ -269,11 +269,19 @@ class PyAnova:
     ):
         _LOGGER.info("Found device: %s (%s)", device, device.name)
 
-    def _on_disconnect(self, _: BleakClient):
+    def _on_disconnect(self, client: BleakClient):
         """Handle the device disconnecting from this client."""
+        if client is not self._client:
+            # Ignore delayed callbacks from a previous connection so they cannot
+            # fail a command belonging to the current one.
+            _LOGGER.debug("Ignoring disconnect from stale client: %s", client)
+            return
+
         # Fail an in-flight command right away instead of letting it wait for
         # the read timeout. send_command() clears the response state in its
-        # finally block once the exception has been raised.
+        # finally block once the exception has been raised. A command blocked
+        # inside write_gatt_char() can only be unblocked by the backend, which
+        # normally fails the write once the device is gone.
         future = self.__future_received
         if future is not None and not future.done():
             future.set_exception(BleakError("Device disconnected"))
