@@ -59,14 +59,18 @@ hatch run python -m grpc_tools.protoc \
 
 ## Formatting
 
+Formatting is enforced with `black` and `isort` (configuration in `pyproject.toml`). The generated protobuf stubs are excluded.
+
+Check formatting (this is what CI runs):
+
 ```bash
-hatch run black --check .
-hatch run isort --check .
+hatch run lint:check
 ```
 
 To apply formatting:
 
 ```bash
-hatch run black .
-hatch run isort .
+hatch run lint:format
 ```
+
+Hatch creates the lint environment automatically, so no extra install step is needed.

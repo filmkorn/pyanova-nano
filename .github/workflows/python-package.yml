@@ -10,6 +10,24 @@ on:
     branches: [ "main" ]
 
 jobs:
+  lint:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install hatch
+      run: |
+        python -m pip install hatch
+
+    - name: Lint
+      run: hatch run lint:check
+
   build:
 
     runs-on: ubuntu-latest
