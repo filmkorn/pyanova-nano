@@ -373,8 +373,8 @@ async def test_disconnect_fails_pending_command(device: PyAnova):
         device._client = client
 
 
-async def test_disconnect_during_write_clears_pending_future(device: PyAnova):
-    """A disconnect during the write must not leave an unretrieved future behind."""
+async def test_disconnect_during_write_retrieves_failed_future(device: PyAnova):
+    """A disconnect during the write must retrieve the failed future's exception."""
     client = device.client
     write_started = asyncio.Event()
     release_write = asyncio.Event()
@@ -389,22 +389,29 @@ async def test_disconnect_during_write_clears_pending_future(device: PyAnova):
             # Given a write that is still in progress.
             task = asyncio.create_task(device.get_sensor_values())
             await write_started.wait()
+            pending = device._PyAnova__future_received
+            assert pending is not None
 
-            # When the device disconnects and the write then fails, the write
-            # error still propagates and the already-failed response future is
-            # cleaned up without an "exception was never retrieved" warning.
+            # When the device disconnects and the write then fails.
             device._on_disconnect(client)
             release_write.set()
 
+            # Then the write error propagates and the command ends.
             with pytest.raises(BleakError, match="write aborted"):
                 await asyncio.wait_for(task, timeout=1)
+
+        # And the response state has been cleared.
+        assert device._PyAnova__future_received is None
+        assert device._PyAnova__result_received == bytearray()
+
+        # The disconnect failed the future, but it was never awaited because the
+        # write raised first. send_command must still retrieve its exception,
+        # otherwise asyncio logs "Future exception was never retrieved".
+        assert pending.done() and not pending.cancelled()
+        assert pending._log_traceback is False
     finally:
         # Restore the mock connection for the remaining tests.
         device._client = client
-
-    # And the response state has been cleared.
-    assert device._PyAnova__future_received is None
-    assert device._PyAnova__result_received == bytearray()
 
 
 async def test_poll(device):
