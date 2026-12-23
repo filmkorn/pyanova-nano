@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from bleak import BLEDevice
 from bleak import BleakClient
+from bleak import BleakError
 import pytest
 import pytest_asyncio
 
@@ -341,6 +342,30 @@ async def test_write_failure_discards_stale_response(device: PyAnova):
         _RESPONSE_SENSOR_VALUES_RUNNING,
     )
     assert isinstance(sensors.water_temp, float)
+
+
+async def test_disconnect_fails_pending_command(device: PyAnova):
+    """A disconnect must fail an in-flight command without waiting for the timeout."""
+    client = device.client
+
+    # Given a command that has been sent but not answered yet.
+    task = asyncio.create_task(device.get_sensor_values())
+    await asyncio.sleep(0.01)
+    assert device._PyAnova__future_received is not None
+
+    # When the device disconnects.
+    device._on_disconnect(client)
+
+    # Then the pending command fails immediately instead of timing out.
+    with pytest.raises(BleakError, match="Device disconnected"):
+        await asyncio.wait_for(task, timeout=1)
+
+    # And the response state has been cleared.
+    assert device._PyAnova__future_received is None
+    assert device._PyAnova__result_received == bytearray()
+
+    # Restore the mock connection for the remaining tests.
+    device._client = client
 
 
 async def test_poll(device):

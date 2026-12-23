@@ -271,6 +271,12 @@ class PyAnova:
 
     def _on_disconnect(self, _: BleakClient):
         """Handle the device disconnecting from this client."""
+        # Fail an in-flight command right away instead of letting it wait for
+        # the read timeout. send_command() clears the response state in its
+        # finally block once the exception has been raised.
+        future = self.__future_received
+        if future is not None and not future.done():
+            future.set_exception(BleakError("Device disconnected"))
         self._fire_callbacks(self._callbacks_disconnect)
         self._client = None
 
@@ -372,6 +378,11 @@ class PyAnova:
                 # out, or it was cancelled.
                 if not future.done():
                     future.cancel()
+                elif not future.cancelled():
+                    # Retrieve the exception in case the write failed before we
+                    # awaited the future (e.g. a disconnect mid-write), so it is
+                    # not reported as "never retrieved".
+                    future.exception()
                 if self.__future_received is future:
                     self.__future_received = None
                 self.__result_received = bytearray()
