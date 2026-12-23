@@ -49,22 +49,67 @@ def create_command_array(
     return command
 
 
-def convert_buffer(raw_data: bytearray) -> List:
-    results = []
-    data = raw_data[:-1]
+class FrameError(ValueError):
+    """Raised when an encoded BLE frame is malformed."""
+
+
+def decode_frame(raw_data: bytes | bytearray) -> Optional[tuple[bytes, int]]:
+    """Decode one complete frame from the start of ``raw_data``.
+
+    The wire format is a sequence of length-prefixed blocks. Each block starts
+    with a nonzero length byte ``N`` followed by ``N - 1`` nonzero payload
+    bytes. Consecutive blocks represent a zero byte between them, and a zero
+    byte where the next block length would be terminates the frame.
+
+    Returns ``(logical_frame, consumed_bytes)`` when a complete frame is
+    present, or ``None`` if more data is needed. Raises ``FrameError`` if the
+    buffer does not contain valid frame structure.
+    """
+    logical = bytearray()
+    block_count = 0
     i = 0
-    while i < (len(data) - 1):
-        block_length = data[i]
+    size = len(raw_data)
+
+    while True:
+        if i >= size:
+            return None
+
+        block_length = raw_data[i]
         i += 1
-        for k in range(1, block_length):
-            try:
-                results.append(data[i])
-            except IndexError:
-                results.append(None)
-            i += 1
-        if block_length < 255 and i < len(data):
-            results.append(0)
-    return results[2:]
+
+        if block_length == 0:
+            if block_count == 0:
+                raise FrameError("Frame contains no blocks")
+            return bytes(logical), i
+
+        payload_length = block_length - 1
+        end = i + payload_length
+        available = raw_data[i : min(end, size)]
+        if 0 in available:
+            raise FrameError("Zero byte inside frame block")
+        if end > size:
+            return None
+
+        if block_count:
+            logical.append(0)
+        logical.extend(raw_data[i:end])
+        block_count += 1
+        i = end
+
+
+def convert_buffer(raw_data: bytearray) -> List:
+    """Decode a complete response frame into its protobuf payload."""
+    decoded = decode_frame(raw_data)
+    if decoded is None:
+        raise FrameError("Incomplete frame")
+
+    logical, consumed = decoded
+    if consumed != len(raw_data):
+        raise FrameError("Unexpected data after frame terminator")
+    if len(logical) < 2:
+        raise FrameError("Frame is missing domain and message type")
+
+    return list(logical[2:])
 
 
 COMMANDS_MAP = {

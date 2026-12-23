@@ -20,8 +20,9 @@ from bleak_retry_connector import establish_connection
 from google.protobuf.message import DecodeError
 
 from pyanova_nano.commands import COMMANDS_MAP
-from pyanova_nano.commands import convert_buffer
+from pyanova_nano.commands import FrameError
 from pyanova_nano.commands import create_command_array
+from pyanova_nano.commands import decode_frame
 from pyanova_nano.proto.messages_pb2 import IntegerValue
 from pyanova_nano.proto.messages_pb2 import SensorValue
 from pyanova_nano.proto.messages_pb2 import UnitType
@@ -318,13 +319,11 @@ class PyAnova:
     async def send_command(self, command: WriteCommands, value: IntegerValue): ...
 
     def _on_data_received(self, _uuid, raw_data):
-        """Add each chunk of data to the array until the array is full
+        """Accumulate notification chunks until a complete frame is received.
 
-        Keep adding to the result until the converted buffer can be completed
-        with the received data.
-
-        Once the converted buffer is complete, set it as result to the future
-        and mark the future done.
+        Frames are length-prefixed blocks ending with an explicit 0x00
+        terminator. The decoder validates the block structure and only resolves
+        the pending future once the terminator has arrived.
 
         """
         _LOGGER.debug("Received raw data array: %s", str(raw_data))
@@ -335,14 +334,30 @@ class PyAnova:
             return
 
         self.__result_received.extend(raw_data)
-        converted = convert_buffer(self.__result_received)
 
-        if None in converted:
-            _LOGGER.debug(
-                "Buffer not complete yet - waiting for more data: %s",
-                str(self.__result_received),
-            )
+        try:
+            decoded = decode_frame(self.__result_received)
+            if decoded is None:
+                _LOGGER.debug(
+                    "Buffer not complete yet - waiting for more data: %s",
+                    str(self.__result_received),
+                )
+                return
+
+            logical, consumed = decoded
+            if len(logical) < 2:
+                raise FrameError("Frame is missing domain and message type")
+            converted = list(logical[2:])
+        except FrameError as err:
+            _LOGGER.warning("Invalid response frame: %s", err)
+            future.set_exception(err)
             return
+
+        if consumed != len(self.__result_received):
+            _LOGGER.debug(
+                "Ignoring %d trailing bytes after response frame",
+                len(self.__result_received) - consumed,
+            )
 
         # End of data.
         _LOGGER.debug("Buffer complete: %s", str(self.__result_received))
