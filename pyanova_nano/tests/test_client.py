@@ -5,6 +5,7 @@ Responses are extracted from debug logs.
 """
 
 import asyncio
+from contextlib import contextmanager
 import logging
 from typing import Callable
 from typing import Optional
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 from bleak import BLEDevice
 from bleak import BleakClient
+from bleak import BleakError
 import pytest
 import pytest_asyncio
 
@@ -81,6 +83,16 @@ async def device():
     with patch("pyanova_nano.client.establish_connection", return_value=mock_client):
         async with _CLIENT:
             yield _CLIENT
+
+
+@contextmanager
+def restore_client(device: PyAnova):
+    """Restore the mock BLE client after a test simulates a disconnect."""
+    client = device.client
+    try:
+        yield client
+    finally:
+        device._client = client
 
 
 async def simulate_device_response(
@@ -341,6 +353,68 @@ async def test_write_failure_discards_stale_response(device: PyAnova):
         _RESPONSE_SENSOR_VALUES_RUNNING,
     )
     assert isinstance(sensors.water_temp, float)
+
+
+async def test_disconnect_fails_pending_command(device: PyAnova):
+    """A disconnect must fail an in-flight command without waiting for the timeout."""
+    write_done = asyncio.Event()
+
+    async def write(*args, **kwargs):
+        write_done.set()
+
+    with restore_client(device) as client:
+        # Given a command whose write succeeded but whose response is pending.
+        with patch.object(device.client, "write_gatt_char", side_effect=write):
+            task = asyncio.create_task(device.get_sensor_values())
+            await write_done.wait()
+
+            # When the device disconnects.
+            device._on_disconnect(client)
+
+            # Then the pending command fails immediately instead of timing out.
+            with pytest.raises(BleakError, match="Device disconnected"):
+                await asyncio.wait_for(task, timeout=1)
+
+        # And the response state has been cleared.
+        assert device._PyAnova__future_received is None
+        assert device._PyAnova__result_received == bytearray()
+
+
+async def test_disconnect_during_write_retrieves_failed_future(device: PyAnova):
+    """A disconnect during the write must retrieve the failed future's exception."""
+    write_started = asyncio.Event()
+    release_write = asyncio.Event()
+
+    async def failing_write(*args, **kwargs):
+        write_started.set()
+        await release_write.wait()
+        raise BleakError("write aborted")
+
+    with restore_client(device) as client:
+        with patch.object(device.client, "write_gatt_char", side_effect=failing_write):
+            # Given a write that is still in progress.
+            task = asyncio.create_task(device.get_sensor_values())
+            await write_started.wait()
+            pending = device._PyAnova__future_received
+            assert pending is not None
+
+            # When the device disconnects and the write then fails.
+            device._on_disconnect(client)
+            release_write.set()
+
+            # Then the write error propagates and the command ends.
+            with pytest.raises(BleakError, match="write aborted"):
+                await asyncio.wait_for(task, timeout=1)
+
+        # And the response state has been cleared.
+        assert device._PyAnova__future_received is None
+        assert device._PyAnova__result_received == bytearray()
+
+        # The disconnect failed the future, but it was never awaited because the
+        # write raised first. send_command must still retrieve its exception,
+        # otherwise asyncio logs "Future exception was never retrieved".
+        assert pending.done() and not pending.cancelled()
+        assert pending._log_traceback is False
 
 
 async def test_poll(device):
