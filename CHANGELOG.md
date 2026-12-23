@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+- Fix fragile BLE frame-completion detection by validating length-prefixed blocks and the explicit `0x00` frame terminator with the new `decode_frame()`; malformed frames now fail the command instead of completing it prematurely
+- `pyanova_nano.commands.convert_buffer()` now requires a complete, structurally valid frame: it returns the same payload list for complete frames, and raises `FrameError` (a `ValueError` subclass) for incomplete frames, malformed blocks, missing headers, or trailing data instead of returning partial payloads containing `None` or silently accepting truncated frames
 - Fail in-flight commands immediately with a `BleakError` when the device disconnects, instead of waiting for the read timeout
 - Fix protobuf requirement to `>=7.35.1` to match the stubs generated with protobuf 7.35.1
 - Prevent stale response data from corrupting subsequent commands after a timeout or write failure
