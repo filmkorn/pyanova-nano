@@ -197,7 +197,7 @@ async def test_get_set_timer(device: PyAnova):
     await simulate_device_response(
         lambda: device.set_timer(42),
         device.CHARACTERISTICS_READ,
-        responses=[b"\x01\x03\x12\x08\x2a\x00"],
+        responses=[b"\x01\x04\x12\x08\x2a\x00"],
     )
 
     new_timer = await simulate_device_response(
@@ -296,6 +296,41 @@ async def test_cancelled_command_releases_lock(device: PyAnova):
             _RESPONSE_SENSOR_VALUES_RUNNING,
         )
     assert isinstance(sensors.water_temp, float)
+
+
+async def test_fragmented_response_waits_for_terminator(device: PyAnova):
+    """A response must not complete at a block boundary before the terminator."""
+    notify = callback_storage[device.CHARACTERISTICS_READ]
+    write_done = asyncio.Event()
+
+    async def write(*args, **kwargs):
+        write_done.set()
+
+    full_response = b"".join(_RESPONSE_SENSOR_VALUES_RUNNING)
+
+    with patch.object(device.client, "write_gatt_char", side_effect=write):
+        task = asyncio.create_task(device.get_sensor_values())
+        await write_done.wait()
+
+        # These prefixes end at block boundaries and used to look complete to
+        # convert_buffer() even though the frame terminator had not arrived.
+        start = 0
+        for prefix_end in (12, 13, 32):
+            notify(device.CHARACTERISTICS_READ, full_response[start:prefix_end])
+            start = prefix_end
+            await asyncio.sleep(0)
+            assert not task.done()
+
+        notify(device.CHARACTERISTICS_READ, full_response[32:])
+        sensors = await asyncio.wait_for(task, timeout=1)
+
+    assert sensors.water_temp == 33.5
+    assert sensors.heater_temp == 35.0
+    assert sensors.triac_temp == 43.0
+    assert sensors.internal_temp == 29.0
+    assert sensors.water_low is False
+    assert sensors.water_leak is False
+    assert sensors.motor_speed == 159
 
 
 async def test_timeout_discards_stale_response(device: PyAnova):

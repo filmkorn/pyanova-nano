@@ -1,5 +1,9 @@
+import pytest
+
+from pyanova_nano.commands import FrameError
 from pyanova_nano.commands import convert_buffer
 from pyanova_nano.commands import create_command_array
+from pyanova_nano.commands import decode_frame
 from pyanova_nano.commands import encode_command
 from pyanova_nano.proto import messages_pb2
 from pyanova_nano.proto.messages_pb2 import IntegerValue
@@ -36,42 +40,42 @@ def test_create_command_value_array():
 
 
 def test_convert_buffer_incomplete():
-    result = convert_buffer(
-        bytearray(
-            b"\x01\n\x05\n\x07\x08\xf2\x11\x10\x04\x18\x14\n\x06\x08\x16\x10\x06\x18\x01"
-        )
+    partial = bytearray(
+        b"\x01\n\x05\n\x07\x08\xf2\x11\x10\x04\x18\x14\n\x06\x08\x16\x10\x06\x18\x01"
     )
-    expected = [
-        10,
-        7,
-        8,
-        242,
-        17,
-        16,
-        4,
-        24,
-        0,
-        10,
-        6,
-        8,
-        22,
-        16,
-        6,
-        24,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    ]
-    assert result == expected
+    assert decode_frame(partial) is None
+    with pytest.raises(FrameError, match="Incomplete frame"):
+        convert_buffer(partial)
+
+
+def test_decode_frame_waits_for_terminator_at_block_boundaries():
+    data = bytearray(
+        b"\x01\n\x05\n\x07\x08\x8c\x10\x10\x04\x18\x14\n\x06\x08\x14\x10\x06\x18\x01\n\x06\x08\x15\x10\x06\x18\x02\n\x06\x08\x18\x10\x06\x18\x03\n\x06\x08\x19\x10\x06\x18\x04\n\x06\x08\x01\x10\x03\x18\x05\n\x06\x08\x08\x10\x03\x18\x06\n\x06\x08\x05\x10\x02\x18\x07\x00"
+    )
+
+    for prefix_length in (12, 13, 32, len(data) - 1):
+        assert decode_frame(data[:prefix_length]) is None
+
+    decoded = decode_frame(data)
+    assert decoded is not None
+    logical, consumed = decoded
+    assert consumed == len(data)
+    assert convert_buffer(data) == list(logical[2:])
+
+
+def test_decode_frame_rejects_malformed_frames():
+    with pytest.raises(FrameError, match="no blocks"):
+        decode_frame(b"\x00")
+    with pytest.raises(FrameError, match="Zero byte inside frame block"):
+        decode_frame(b"\x03\x07\x00")
+
+
+def test_decode_frame_leaves_trailing_data():
+    frame = b"\x01\x03\x07\x08\x01\x00"
+    decoded = decode_frame(frame + b"\xff")
+    assert decoded is not None
+    _, consumed = decoded
+    assert consumed == len(frame)
 
 
 def test_convert_buffer_complete():
